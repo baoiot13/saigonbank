@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Đã đổi tên ngân hàng tại đây -->
+    <title>Ngân Hàng SaigonBank - Ứng Dụng Mô Phỏng</title>
+    <!-- Tải Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Sử dụng font Inter và màu nền nhẹ nhàng */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f4f8; /* Nền xanh nhạt */
+            padding-bottom: 72px; /* Dành chỗ cho Mobile Nav Bar cố định */
+        }
+        .card {
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.05);
+            transition: transform 0.3s ease;
+        }
+        .input-group input:focus {
+            border-color: #3b82f6; /* Blue-500 */
+            box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5);
+        }
+        /* Custom scrollbar for transaction list */
+        .scrollable-list {
+            max-height: 50vh; /* Tăng chiều cao trên mobile */
+            overflow-y: auto;
+        }
+        /* Style cho Mobile Nav Bar */
+        .mobile-nav-item {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 8px 0;
+            font-size: 0.7rem;
+            line-height: 1;
+            transition: color 0.2s;
+        }
+    </style>
+    <!-- Thư viện Font Awesome (dùng cho Icons) -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    
+    <!-- Tải thư viện Firebase -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, onSnapshot, setDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- KHAI BÁO CẤU HÌNH & BIẾN TOÀN CỤC ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        const OWNER_NAME = 'HUỲNH THUYẾT BẢO';
+        const ACCOUNT_NUMBER = '00110406010793';
+        // Số dư cần đạt được là 218,156,000 VNĐ
+        const FINAL_TARGET_BALANCE = 218156000; 
+        
+        // Khởi tạo biến data TỨC THÌ với giá trị mong muốn (loại bỏ trạng thái "Đang tải")
+        let db, auth;
+        // userId KHÔNG THỂ là null khi khởi tạo để loại bỏ thông báo "Đang tải Auth..."
+        let userId = 'USER-SIMULATION-MODE'; 
+
+        let accountData = {
+            balance: FINAL_TARGET_BALANCE, // Khởi tạo với số dư chính xác
+            ownerName: OWNER_NAME,
+            accountNumber: ACCOUNT_NUMBER,
+            transactions: [] // Sẽ được Firebase nạp sau
+        };
+        let transferFormData = {};
+        let lastSuccessfulTransaction = null;
+        let currentPage = 'dashboard';
+
+        // Hàm tạo ID giao dịch giả
+        const createTxId = (daysAgo) => Date.now() - (daysAgo * 24 * 60 * 60 * 1000) - Math.floor(Math.random() * 3600000);
+
+        // Dữ liệu lịch sử giao dịch MẪU (10 giao dịch đa dạng)
+        const SAMPLE_TRANSACTIONS = [
+            // Giao dịch 1: Chuyển tiền (Transfer Out)
+            { id: createTxId(1), type: 'transfer', amount: 1250000, date: createTxId(1), description: 'Thanh toán hóa đơn điện nước', recipientAccount: '999111888', recipientName: 'EVN HANOI', recipientBank: 'VIETINBANK'},
+            // Giao dịch 2: Nhận tiền (Deposit)
+            { id: createTxId(2), type: 'deposit', amount: 8000000, date: createTxId(2), description: 'Chuyển lương tháng 11', recipientAccount: 'Bùi Anh Tuấn', recipientBank: 'VIETCOMBANK'},
+            // Giao dịch 3: Chuyển tiền (Transfer Out)
+            { id: createTxId(3), type: 'transfer', amount: 750000, date: createTxId(3), description: 'Mua sắm tại Tiki', recipientAccount: '2345678901', recipientName: 'TIKI PTE', recipientBank: 'TPBANK'},
+            // Giao dịch 4: Nhận tiền (Deposit)
+            { id: createTxId(4), type: 'deposit', amount: 25000000, date: createTxId(4), description: 'Thanh lý hợp đồng đầu tư', recipientAccount: 'Quỹ Đầu Tư', recipientBank: 'SSI'},
+            // Giao dịch 5: Chuyển tiền (Transfer Out)
+            { id: createTxId(5), type: 'transfer', amount: 400000, date: createTxId(5), description: 'Quà sinh nhật bạn', recipientAccount: '007007007', recipientName: 'TRẦN THỊ HƯƠNG', recipientBank: 'ACB'},
+             // Giao dịch 6: Nhận tiền (Deposit)
+            { id: createTxId(6), type: 'deposit', amount: 5000000, date: createTxId(6), description: 'Hoàn trả công nợ', recipientAccount: 'Lê Văn Chính', recipientBank: 'VPBANK'},
+            // Giao dịch 7: Chuyển tiền (Transfer Out)
+            { id: createTxId(7), type: 'transfer', amount: 12000000, date: createTxId(7), description: 'Mua máy tính mới', recipientAccount: '555444333', recipientName: 'LAPTOP WORLD', recipientBank: 'SACOMBANK'},
+            // Giao dịch 8: Nhận tiền (Deposit)
+            { id: createTxId(8), type: 'deposit', amount: 3500000, date: createTxId(8), description: 'Tiền hoa hồng môi giới', recipientAccount: 'Công ty BDS', recipientBank: 'HSBC'},
+            // Giao dịch 9: Chuyển tiền (Transfer Out)
+            { id: createTxId(9), type: 'transfer', amount: 300000, date: createTxId(9), description: 'Đóng phí duy trì dịch vụ', recipientAccount: '111222333', recipientName: 'CMC CLOUD', recipientBank: 'OCB'},
+            // Giao dịch 10: Chuyển tiền (Transfer Out)
+            { id: createTxId(10), type: 'transfer', amount: 2500000, date: createTxId(10), description: 'Chuyển cho mẹ', recipientAccount: '0129876543', recipientName: 'NGUYỄN THỊ LÝ', recipientBank: 'VIETCOMBANK'},
+        ];
+
+        // --- HÀM HỖ TRỢ CHUNG ---
+        const formatCurrency = (amount) => {
+            return new Intl.NumberFormat('vi-VN', {
+                style: 'currency',
+                currency: 'VND',
+                minimumFractionDigits: 0
+            }).format(amount);
+        };
+        
+        const formatDateTime = (timestamp) => {
+            const date = new Date(timestamp); 
+            return date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) + 
+                   ' ' + 
+                   date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
+        };
+        
+        const formatFullDateTime = (timestamp) => {
+             const date = new Date(timestamp); 
+             return date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + 
+                    ' ngày ' + 
+                    date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+        };
+
+
+        // Hàm hiển thị thông báo tùy chỉnh (Modal / Message Box)
+        const showMessageBox = (text, type = 'success') => {
+            const box = document.getElementById('message-box');
+            box.textContent = text;
+            box.className = `rounded-xl p-4 text-white text-sm transition-opacity duration-300 mb-4 ${type === 'success' ? 'bg-green-500' : 'bg-red-500'}`;
+            box.style.opacity = '1';
+            box.classList.remove('hidden');
+            setTimeout(() => {
+                box.style.opacity = '0';
+                setTimeout(() => box.classList.add('hidden'), 300);
+            }, 5000);
+        };
+        
+        // --- LOGIC ĐỊNH TUYẾN (SPA - Single Page Application) ---
+        const views = {
+            'dashboard': 'view-dashboard',
+            'transfer': 'view-transfer',
+            'history': 'view-history',
+            'success': 'view-success'
+        };
+
+        window.renderView = (pageName) => {
+            currentPage = pageName;
+            
+            if (pageName !== 'success') {
+                lastSuccessfulTransaction = null;
+            }
+
+            // Ẩn tất cả các view
+            Object.values(views).forEach(id => {
+                document.getElementById(id).classList.add('hidden');
+            });
+
+            // Hiện view được chọn
+            document.getElementById(views[pageName]).classList.remove('hidden');
+            
+            // Cập nhật trạng thái active của navigation (cả desktop và mobile)
+            document.querySelectorAll('.nav-link').forEach(link => {
+                if (link.getAttribute('data-view') === pageName) {
+                    link.classList.add('text-blue-600');
+                    link.classList.remove('text-gray-500');
+                    // Chỉ thêm border cho Desktop Nav
+                    if (link.classList.contains('desktop-nav')) {
+                        link.classList.add('border-b-4', 'border-blue-600', 'font-semibold');
+                    }
+                } else {
+                    link.classList.remove('text-blue-600', 'border-b-4', 'border-blue-600', 'font-semibold');
+                    link.classList.add('text-gray-500');
+                }
+            });
+            
+            // Render nội dung cụ thể cho từng tab
+            if (pageName === 'dashboard') renderDashboard();
+            if (pageName === 'history') renderHistory();
+            if (pageName === 'success') renderSuccess();
+            
+            // Reset form chuyển tiền khi vào tab chuyển tiền
+            if (pageName === 'transfer') {
+                document.getElementById('transfer-form').reset();
+                transferFormData = {};
+            }
+        };
+
+        // --- FIREBASE & AUTHENTICATION SETUP ---
+        const getBankDocRef = (currentUserId) => {
+             // Sử dụng userId được xác thực. Nếu chưa có, dùng userId mặc định (chế độ mô phỏng)
+             const finalUserId = currentUserId || userId;
+             if (db && finalUserId) {
+                 // Dùng đường dẫn private /artifacts/{appId}/users/{userId}/bank_data/main_account
+                 return doc(db, `/artifacts/${appId}/users/${finalUserId}/bank_data/main_account`);
+             }
+             return null;
+        }
+
+        const setupFirestoreListener = (currentUserId) => {
+            const docRef = getBankDocRef(currentUserId);
+            if (!docRef) {
+                // Vẫn render UI tức thì nếu Firebase chưa sẵn sàng
+                console.log("Firestore chưa sẵn sàng, đang chạy ở chế độ mô phỏng.");
+                return;
+            }
+
+            onSnapshot(docRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    accountData = docSnap.data();
+                    accountData.transactions = accountData.transactions || [];
+                    console.log("Dữ liệu ngân hàng đã được cập nhật từ Firestore.");
+                } else {
+                    console.log("Tài khoản chưa tồn tại, tạo mới...");
+                    
+                    // Logic tính toán số dư khởi tạo
+                    let netChange = 0;
+                    SAMPLE_TRANSACTIONS.forEach(tx => {
+                        if (tx.type === 'transfer') {
+                            netChange -= tx.amount;
+                        } else if (tx.type === 'deposit') {
+                            netChange += tx.amount;
+                        }
+                    });
+                    const calculatedInitialBalance = FINAL_TARGET_BALANCE - netChange;
+
+                    // Thêm giao dịch khởi tạo
+                    const initialTransaction = {
+                        id: createTxId(12),
+                        type: 'initial',
+                        amount: calculatedInitialBalance,
+                        date: createTxId(12),
+                        description: 'Số dư khởi tạo ban đầu (Đã tính toán)'
+                    };
+                    
+                    const allTransactions = [initialTransaction, ...SAMPLE_TRANSACTIONS];
+                    
+                    accountData = {
+                        balance: FINAL_TARGET_BALANCE,
+                        ownerName: OWNER_NAME,
+                        accountNumber: ACCOUNT_NUMBER,
+                        transactions: allTransactions
+                    };
+                    
+                    setDoc(docRef, accountData).then(() => console.log("Tài khoản mới đã được tạo với lịch sử mẫu.")).catch(e => console.error("Lỗi tạo tài khoản:", e));
+                }
+                
+                // Cập nhật thông tin chủ tài khoản và số dư ở mọi nơi 
+                document.querySelectorAll('.current-balance').forEach(el => el.textContent = formatCurrency(accountData.balance));
+                
+                // Sau khi tải xong data, render lại view hiện tại
+                if (!document.getElementById(views[currentPage]).classList.contains('hidden')) {
+                    window.renderView(currentPage); 
+                }
+
+            }, (error) => {
+                console.error("Lỗi khi lắng nghe Firestore:", error);
+                // Vẫn hiển thị UI tức thì, chỉ báo lỗi nếu connection fail
+                showMessageBox("Lỗi kết nối CSDL theo thời gian thực.", 'error'); 
+            });
+        };
+
+        const initializeFirebase = async () => {
+            // Khởi tạo Firebase trong nền sau khi UI đã được hiển thị
+            if (!firebaseConfig) {
+                 console.log("Cấu hình Firebase không khả dụng. Chỉ hiển thị UI mô phỏng tĩnh.");
+                 return;
+            }
+
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                // Thiết lập user ID ngẫu nhiên cho trường hợp không có Auth token
+                const tempUserId = crypto.randomUUID();
+                
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        // Chỉ cập nhật User ID nếu Auth thành công
+                        document.getElementById('user-id').textContent = userId; 
+                        setupFirestoreListener(userId); // Lắng nghe data ngay khi có Auth
+                    } else {
+                         // Nếu Auth fail, vẫn giữ userId là giá trị mặc định 'USER-SIMULATION-MODE'
+                        console.log("User signed out or failed to sign in.");
+                        setupFirestoreListener(tempUserId); 
+                    }
+                });
+
+            } catch (error) {
+                console.error("Lỗi khởi tạo Firebase:", error);
+                showMessageBox("Lỗi khởi tạo dịch vụ, chức năng chuyển tiền có thể không hoạt động.", 'error');
+            }
+        };
+
+        // --- RENDER FUNCTIONS (Dashboard & History) ---
+        
+        const renderTransactionItem = (tx, isDashboard) => {
+            const isTransfer = tx.type === 'transfer';
+            const isDeposit = tx.type === 'deposit';
+            const isInitial = tx.type === 'initial';
+
+            if (isInitial && isDashboard) return ''; // Bỏ qua giao dịch khởi tạo trên dashboard
+
+            let sign, color, icon, bgColor, mainText, subText;
+            
+            if (isTransfer) {
+                sign = '-';
+                color = 'text-red-600';
+                icon = 'fa-arrow-up';
+                bgColor = 'bg-red-100';
+                mainText = `${tx.recipientBank || 'Ngân hàng khác'}`; 
+                subText = tx.recipientAccount;
+            } else if (isDeposit) {
+                sign = '+';
+                color = 'text-green-600';
+                icon = 'fa-arrow-down';
+                bgColor = 'bg-green-100';
+                mainText = `${tx.recipientAccount} (${tx.recipientBank || 'Ngân hàng khác'})`; 
+                subText = 'Nhận tiền';
+            } else if (isInitial) {
+                sign = '+';
+                color = 'text-gray-500';
+                icon = 'fa-wallet';
+                bgColor = 'bg-gray-100';
+                mainText = 'Số Dư Khởi Tạo';
+                subText = formatFullDateTime(tx.date);
+            }
+            
+            const listItem = document.createElement('li');
+            listItem.className = `flex justify-between items-center p-4 mb-2 rounded-xl bg-white hover:bg-gray-50 transition duration-150`;
+            listItem.innerHTML = `
+                <div class="flex items-center space-x-4">
+                    <div class="w-10 h-10 flex items-center justify-center rounded-full ${bgColor}">
+                        <i class="fas ${icon} ${color} text-sm"></i>
+                    </div>
+                    <div>
+                        <p class="font-semibold text-gray-800">${mainText}</p>
+                        <p class="text-xs text-gray-400">${subText}</p>
+                    </div>
+                </div>
+                <div class="text-right">
+                    <p class="font-bold text-lg ${color}">${sign}${formatCurrency(tx.amount)}</p>
+                    <p class="text-xs text-gray-400">${formatDateTime(tx.date)}</p>
+                </div>
+            `;
+            return listItem;
+        }
+
+        const renderDashboard = () => {
+            const historyList = document.getElementById('dashboard-transaction-list');
+            historyList.innerHTML = '';
+            
+            // Dòng này chỉ hiển thị khi accountData.transactions chưa được nạp từ Firebase (chế độ mô phỏng)
+            if (accountData.transactions.length === 0) {
+                 historyList.innerHTML = `<li class="p-4 text-center text-gray-500 bg-gray-50 rounded-xl">Đang tải lịch sử chi tiết từ CSDL (Chế độ mô phỏng)...</li>`;
+                 return;
+            }
+
+            // Hiển thị 5 giao dịch gần nhất
+            const sortedHistory = [...accountData.transactions].filter(tx => tx.type !== 'initial').sort((a, b) => b.id - a.id).slice(0, 5);
+            
+            if (sortedHistory.length === 0) {
+                 historyList.innerHTML = `<li class="p-4 text-center text-gray-500 bg-gray-50 rounded-xl">Chưa có giao dịch thực tế nào gần đây.</li>`;
+                 return;
+            }
+
+            sortedHistory.forEach(tx => {
+                historyList.appendChild(renderTransactionItem(tx, true));
+            });
+        };
+
+        const renderHistory = () => {
+            const historyList = document.getElementById('full-transaction-list');
+            historyList.innerHTML = '';
+            
+             if (accountData.transactions.length === 0) {
+                 historyList.innerHTML = `<li class="p-4 text-center text-gray-500 bg-gray-50 rounded-xl">Đang tải lịch sử giao dịch chi tiết từ CSDL (Chế độ mô phỏng)...</li>`;
+                 return;
+            }
+            
+            // Sắp xếp giao dịch mới nhất lên đầu
+            const sortedHistory = [...accountData.transactions].sort((a, b) => b.id - a.id); 
+
+            if (sortedHistory.length === 0) {
+                 historyList.innerHTML = `<li class="p-4 text-center text-gray-500">Không có lịch sử giao dịch.</li>`;
+                 return;
+            }
+            
+            sortedHistory.forEach(tx => {
+                historyList.appendChild(renderTransactionItem(tx, false));
+            });
+        };
+        
+        const renderSuccess = () => {
+             if (!lastSuccessfulTransaction) {
+                 showMessageBox("Không tìm thấy thông tin giao dịch thành công gần nhất.", 'error');
+                 renderView('dashboard');
+                 return;
+             }
+
+             document.getElementById('success-time').textContent = formatFullDateTime(lastSuccessfulTransaction.date);
+             document.getElementById('success-recipient-stk').textContent = lastSuccessfulTransaction.recipientAccount;
+             document.getElementById('success-recipient-name').textContent = lastSuccessfulTransaction.recipientName;
+             document.getElementById('success-recipient-bank').textContent = lastSuccessfulTransaction.recipientBank;
+             document.getElementById('success-amount').textContent = formatCurrency(lastSuccessfulTransaction.amount);
+             document.getElementById('success-description').textContent = lastSuccessfulTransaction.description;
+        };
+        
+        // --- LOGIC CHUYỂN TIỀN (TRANSFER) ---
+        window.handleTransfer = async (event) => {
+            event.preventDefault();
+            
+            const submitButton = document.querySelector('#transfer-form button[type="submit"]');
+            submitButton.disabled = true;
+            submitButton.innerHTML = '<i class="fas fa-sync-alt fa-spin mr-2"></i> Đang xử lý...';
+
+            const form = document.getElementById('transfer-form');
+            transferFormData = {
+                recipientAccount: form.stk_nhan.value.trim(),
+                recipientBank: form.ten_ngan_hang.value.trim(),
+                recipientName: form.ten_nguoi_nhan.value.trim(),
+                amount: parseFloat(form.so_tien.value),
+                description: form.noi_dung.value.trim() || `Chuyển tiền tới ${form.ten_nguoi_nhan.value}`
+            };
+
+            // 1. Kiểm tra đầu vào
+            if (!db || !userId || userId === 'USER-SIMULATION-MODE') {
+                 // Nếu Firebase chưa kịp Auth, vẫn cho phép chuyển tiền ở chế độ Simulation (chỉ update local data)
+                 console.warn("Chuyển tiền ở chế độ mô phỏng vì Auth chưa hoàn thành. Dữ liệu sẽ không được lưu vĩnh viễn.");
+                 // Sẽ cho phép chạy tiếp logic update data local bên dưới
+            }
+            
+            if (!transferFormData.recipientAccount || !transferFormData.recipientBank || !transferFormData.recipientName) {
+                showMessageBox("Vui lòng điền đầy đủ thông tin người nhận.", 'error');
+                submitButton.disabled = false;
+                submitButton.innerHTML = 'THỰC HIỆN CHUYỂN KHOẢN';
+                return;
+            }
+            if (isNaN(transferFormData.amount) || transferFormData.amount <= 1000 || transferFormData.amount % 1000 !== 0) {
+                showMessageBox("Số tiền chuyển phải hợp lệ (> 1,000 VND và là bội số của 1,000).", 'error');
+                submitButton.disabled = false;
+                submitButton.innerHTML = 'THỰC HIỆN CHUYỂN KHOẢN';
+                return;
+            }
+            if (transferFormData.amount > accountData.balance) {
+                showMessageBox("Số dư không đủ để thực hiện giao dịch.", 'error');
+                submitButton.disabled = false;
+                submitButton.innerHTML = 'THỰC HIỆN CHUYỂN KHOẢN';
+                return;
+            }
+            if (transferFormData.recipientAccount === accountData.accountNumber) {
+                 showMessageBox("Không thể chuyển tiền cho chính tài khoản của mình.", 'error');
+                 submitButton.disabled = false;
+                 submitButton.innerHTML = 'THỰC HIỆN CHUYỂN KHOẢN';
+                 return;
+            }
+            
+            try {
+                const newBalance = accountData.balance - transferFormData.amount;
+                const newTransaction = {
+                    id: Date.now(),
+                    type: 'transfer',
+                    amount: transferFormData.amount,
+                    date: new Date().getTime(), // Sử dụng timestamp
+                    description: transferFormData.description,
+                    recipientAccount: transferFormData.recipientAccount,
+                    recipientName: transferFormData.recipientName,
+                    recipientBank: transferFormData.recipientBank,
+                };
+                
+                // Cập nhật dữ liệu LOCAL (luôn luôn)
+                accountData.balance = newBalance;
+                accountData.transactions.push(newTransaction);
+                
+                // Cập nhật lên Firestore (nếu sẵn sàng)
+                const docRef = getBankDocRef(userId);
+                if (docRef) {
+                    await updateDoc(docRef, {
+                        balance: newBalance,
+                        transactions: accountData.transactions // Cập nhật cả mảng transactions
+                    });
+                }
+
+
+                // 3. Lưu giao dịch thành công và chuyển view
+                lastSuccessfulTransaction = newTransaction;
+                // Cập nhật số dư trên UI ngay lập tức
+                document.querySelectorAll('.current-balance').forEach(el => el.textContent = formatCurrency(accountData.balance));
+                
+                showMessageBox("Giao dịch thành công! Đang chuyển đến trang xác nhận.");
+                renderView('success');
+
+            } catch (error) {
+                console.error("Lỗi khi chuyển tiền:", error);
+                // Nếu lỗi Firebase, vẫn thông báo thành công nếu đã update local
+                showMessageBox(`Giao dịch thành công (Local), nhưng có lỗi khi lưu CSDL: ${error.message}`, 'error');
+                renderView('success');
+            } finally {
+                // Đảm bảo nút bấm được reset
+                submitButton.disabled = false;
+                submitButton.innerHTML = 'THỰC HIỆN CHUYỂN KHOẢN';
+            }
+        };
+
+        // Khởi tạo giao diện và Firebase khi cửa sổ tải xong
+        window.onload = () => {
+            renderView('dashboard'); // Render UI tức thì
+            initializeFirebase();    // Bắt đầu kết nối Firebase trong nền
+        };
+    </script>
+</head>
+<body class="min-h-screen">
+    
+    <!-- Message Box (Hidden by default) -->
+    <div id="message-box" class="fixed top-5 left-1/2 transform -translate-x-1/2 z-40 w-11/12 max-w-sm rounded-xl p-4 text-white text-sm opacity-0 hidden"></div>
+
+    <!-- Application Container -->
+    <div id="app-container" class="max-w-6xl mx-auto p-4 md:p-8 transition-opacity duration-300">
+        
+        <!-- Header & Desktop Navigation -->
+        <header class="bg-white rounded-xl shadow-lg mb-8 p-4">
+            <div class="flex justify-between items-center">
+                <!-- Đã đổi tên ngân hàng tại đây -->
+                <h1 class="text-xl md:text-2xl font-bold text-blue-600 flex items-center">
+                    <i class="fas fa-landmark mr-2 text-3xl"></i> SAIGONBANK
+                </h1>
+                
+                <!-- Desktop Nav -->
+                <div class="hidden md:flex space-x-8">
+                    <a href="#" onclick="renderView('dashboard')" data-view="dashboard" class="nav-link desktop-nav text-gray-500 hover:text-blue-600 pb-2 transition duration-150">
+                        <i class="fas fa-home mr-1"></i> Tổng Quan
+                    </a>
+                    <a href="#" onclick="renderView('transfer')" data-view="transfer" class="nav-link desktop-nav text-gray-500 hover:text-blue-600 pb-2 transition duration-150">
+                        <i class="fas fa-paper-plane mr-1"></i> Chuyển Tiền
+                    </a>
+                    <a href="#" onclick="renderView('history')" data-view="history" class="nav-link desktop-nav text-gray-500 hover:text-blue-600 pb-2 transition duration-150">
+                        <i class="fas fa-history mr-1"></i> Lịch Sử
+                    </a>
+                </div>
+            </div>
+            <!-- User ID info (Đã loại bỏ trạng thái "Đang tải Auth...") -->
+            <div class="text-right mt-2 text-xs text-gray-400">
+                <span class="font-semibold">User ID: </span><span id="user-id" class="font-mono">USER-SIMULATION-MODE</span>
+            </div>
+        </header>
+
+        <!-- Dynamic Content Area -->
+        <main class="min-h-[60vh] pb-16 md:pb-0">
+            
+            <!-- VIEW 1: DASHBOARD (Tổng Quan) -->
+            <div id="view-dashboard" class="hidden">
+                <h2 class="text-2xl md:text-3xl font-bold text-gray-800 mb-6">Tổng Quan Tài Khoản</h2>
+                
+                <!-- Account Info & Balance Card -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-6 mb-6 md:mb-8">
+                    <div class="md:col-span-2 bg-gradient-to-r from-blue-600 to-indigo-700 p-6 rounded-2xl text-white card">
+                        <h3 class="text-base font-medium opacity-80 mb-1">Số Dư Khả Dụng</h3>
+                        <!-- SỐ DƯ TỨC THÌ -->
+                        <p class="current-balance text-4xl md:text-5xl font-extrabold tracking-tight mb-4">218.156.000₫</p>
+                        
+                        <div class="flex justify-between items-center text-sm opacity-90 border-t border-white border-opacity-30 pt-3">
+                            <div>
+                                <p class="font-light">Chủ Tài Khoản:</p>
+                                <!-- TÊN CHỦ TK TỨC THÌ -->
+                                <p class="owner-name font-semibold">HUỲNH THUYẾT BẢO</p>
+                            </div>
+                            <div class="text-right">
+                                <p class="font-light">Số Tài Khoản:</p>
+                                <!-- STK TỨC THÌ -->
+                                <p class="account-number font-semibold">00110406010793</p>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Quick Actions -->
+                    <div class="md:col-span-1 bg-white p-6 rounded-2xl card space-y-4">
+                        <h3 class="text-lg md:text-xl font-semibold text-gray-800">Thao Tác Nhanh</h3>
+                        <button onclick="renderView('transfer')" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-semibold py-3 rounded-xl transition duration-200 shadow-md">
+                            <i class="fas fa-paper-plane mr-2"></i> Chuyển Tiền Mới
+                        </button>
+                        <button onclick="renderView('history')" class="w-full bg-gray-200 hover:bg-gray-300 text-gray-800 font-semibold py-3 rounded-xl transition duration-200 shadow-sm">
+                            <i class="fas fa-history mr-2"></i> Xem Lịch Sử
+                        </button>
+                    </div>
+                </div>
+                
+                <!-- Recent Transactions -->
+                <div class="bg-white p-4 md:p-6 rounded-2xl card">
+                    <h3 class="text-xl md:text-2xl font-semibold text-gray-800 mb-4 border-b pb-2 flex justify-between items-center">
+                        Giao Dịch Gần Nhất
+                        <button onclick="renderView('history')" class="text-sm text-blue-500 hover:text-blue-700 font-medium">Xem tất cả</button>
+                    </h3>
+                    <ul id="dashboard-transaction-list" class="space-y-3">
+                        <!-- Placeholder cho giao dịch, sẽ được render tức thì nếu data có sẵn, hoặc báo "Đang tải" nếu chỉ có data local khởi tạo -->
+                        <li class="p-4 text-center text-gray-500">Đang tải lịch sử chi tiết từ CSDL (Chế độ mô phỏng)...</li>
+                    </ul>
+                </div>
+            </div>
+
+            <!-- VIEW 2: TRANSFER (Chuyển Tiền) -->
+            <div id="view-transfer" class="hidden">
+                <h2 class="text-2xl md:text-3xl font-bold text-gray-800 mb-6">Chuyển Tiền</h2>
+
+                <div class="bg-white p-6 md:p-8 rounded-2xl card max-w-3xl mx-auto">
+                    <form id="transfer-form" onsubmit="handleTransfer(event)">
+                        <div class="space-y-6">
+                            
+                            <!-- Current Balance Display -->
+                            <div class="bg-blue-50 p-4 rounded-xl text-blue-800 font-medium border border-blue-200">
+                                Số dư hiện tại: <span class="current-balance font-bold">218.156.000₫</span>
+                            </div>
+                            
+                            <!-- Recipient Account -->
+                            <div class="input-group">
+                                <label for="stk_nhan" class="block text-sm font-medium text-gray-700 mb-1">Số Tài Khoản Nhận *</label>
+                                <input type="number" id="stk_nhan" name="stk_nhan" class="w-full p-3 border border-gray-300 rounded-xl transition" placeholder="Nhập số tài khoản người nhận" required>
+                            </div>
+                            
+                            <!-- Recipient Bank -->
+                            <div class="input-group">
+                                <label for="ten_ngan_hang" class="block text-sm font-medium text-gray-700 mb-1">Tên Ngân Hàng Nhận *</label>
+                                <input type="text" id="ten_ngan_hang" name="ten_ngan_hang" class="w-full p-3 border border-gray-300 rounded-xl transition" placeholder="Ví dụ: Vietcombank, Techcombank..." required>
+                            </div>
+                            
+                            <!-- Recipient Name -->
+                            <div class="input-group">
+                                <label for="ten_nguoi_nhan" class="block text-sm font-medium text-gray-700 mb-1">Tên Người Nhận *</label>
+                                <input type="text" id="ten_nguoi_nhan" name="ten_nguoi_nhan" class="w-full p-3 border border-gray-300 rounded-xl transition" placeholder="Tên chủ tài khoản" required>
+                            </div>
+                            
+                            <!-- Amount -->
+                            <div class="input-group">
+                                <label for="so_tien" class="block text-sm font-medium text-gray-700 mb-1">Số Tiền Chuyển (VND) *</label>
+                                <input type="number" id="so_tien" name="so_tien" class="w-full p-3 border border-gray-300 rounded-xl transition text-2xl font-bold text-red-600" placeholder="0" min="1000" step="1000" required>
+                            </div>
+                            
+                            <!-- Description -->
+                            <div class="input-group">
+                                <label for="noi_dung" class="block text-sm font-medium text-gray-700 mb-1">Nội Dung Chuyển Khoản</label>
+                                <textarea id="noi_dung" name="noi_dung" rows="2" class="w-full p-3 border border-gray-300 rounded-xl transition" placeholder="Nhập nội dung (Ví dụ: Chuyển tiền học phí)"></textarea>
+                            </div>
+                            
+                            <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-xl transition duration-200 shadow-lg mt-6">
+                                THỰC HIỆN CHUYỂN KHOẢN
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            
+            <!-- VIEW 3: HISTORY (Lịch Sử Giao Dịch) -->
+            <div id="view-history" class="hidden">
+                <h2 class="text-2xl md:text-3xl font-bold text-gray-800 mb-6">Lịch Sử Chi Tiết</h2>
+                
+                <div class="bg-white p-4 md:p-6 rounded-2xl card">
+                    <h3 class="text-lg md:text-xl font-semibold text-gray-700 mb-4 border-b pb-2">Danh sách giao dịch (Mới nhất lên trên)</h3>
+                    <ul id="full-transaction-list" class="space-y-3 scrollable-list">
+                        <!-- Placeholder cho giao dịch, sẽ được render tức thì nếu data có sẵn, hoặc báo "Đang tải" nếu chỉ có data local khởi tạo -->
+                        <li class="p-4 text-center text-gray-500">Đang tải lịch sử giao dịch chi tiết từ CSDL (Chế độ mô phỏng)...</li>
+                    </ul>
+                </div>
+            </div>
+
+            <!-- VIEW 4: SUCCESS (Xác Nhận Thành Công) -->
+            <div id="view-success" class="hidden">
+                 <div class="bg-white p-6 md:p-8 rounded-2xl card max-w-xl mx-auto text-center">
+                    <i class="fas fa-check-circle text-green-500 text-7xl mb-6 animate-pulse"></i>
+                    <h2 class="text-3xl md:text-4xl font-bold text-green-600 mb-2">Chuyển Khoản Thành Công</h2>
+                    <p class="text-gray-500 mb-6">Lệnh chuyển tiền của bạn đã được thực hiện, giao dịch sẽ thành công trong 16-24h, vui lòng kiểm tra lại giao dịch.</p>
+                    
+                    <div class="space-y-4 text-left border-t pt-6">
+                        
+                        <!-- Transaction Details -->
+                        <div class="flex justify-between items-center pb-2 border-b">
+                            <span class="text-gray-500 font-medium">Thời gian giao dịch:</span>
+                            <span id="success-time" class="font-semibold text-gray-800 text-right"></span>
+                        </div>
+                        
+                        <div class="flex justify-between items-center pb-2 border-b">
+                            <span class="text-gray-500 font-medium">Số tiền chuyển:</span>
+                            <span id="success-amount" class="font-bold text-2xl text-red-600"></span>
+                        </div>
+                        
+                        <div class="flex justify-between items-center pb-2">
+                            <span class="text-gray-500 font-medium">Nội dung:</span>
+                            <span id="success-description" class="font-medium text-gray-800 max-w-[60%] text-right"></span>
+                        </div>
+                        
+                        <h3 class="text-lg font-bold text-gray-700 border-t pt-4">Thông Tin Người Nhận:</h3>
+                         <div class="space-y-2 text-sm">
+                            <div class="flex justify-between">
+                                <span class="text-gray-500">STK Người Nhận:</span>
+                                <span id="success-recipient-stk" class="font-mono font-semibold text-blue-600"></span>
+                            </div>
+                            <div class="flex justify-between">
+                                <span class="text-gray-500">Tên Người Nhận:</span>
+                                <span id="success-recipient-name" class="font-medium text-gray-800"></span>
+                            </div>
+                            <div class="flex justify-between">
+                                <span class="text-gray-500">Ngân Hàng Nhận:</span>
+                                <span id="success-recipient-bank" class="font-medium text-gray-800"></span>
+                            </div>
+                         </div>
+                    </div>
+                    
+                    <button onclick="renderView('dashboard')" class="w-full bg-green-500 hover:bg-green-600 text-white font-bold py-3 rounded-xl transition duration-200 shadow-md mt-8">
+                        Về Trang Chủ
+                    </button>
+                </div>
+            </div>
+
+        </main>
+        
+        <!-- Mobile Fixed Bottom Navigation Bar -->
+        <nav id="mobile-nav" class="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 shadow-2xl z-40">
+            <div class="flex justify-around items-center h-16">
+                 <a href="#" onclick="renderView('dashboard')" data-view="dashboard" class="nav-link mobile-nav-item text-blue-600">
+                    <i class="fas fa-home text-xl mb-1"></i>
+                    <span>Tổng Quan</span>
+                </a>
+                <a href="#" onclick="renderView('transfer')" data-view="transfer" class="nav-link mobile-nav-item text-gray-500">
+                    <i class="fas fa-paper-plane text-xl mb-1"></i>
+                    <span>Chuyển Tiền</span>
+                </a>
+                <a href="#" onclick="renderView('history')" data-view="history" class="nav-link mobile-nav-item text-gray-500">
+                    <i class="fas fa-history text-xl mb-1"></i>
+                    <span>Lịch Sử</span>
+                </a>
+            </div>
+        </nav>
+    </div>
+</body>
+</html>
